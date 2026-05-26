@@ -1,3 +1,22 @@
+# -*- coding: utf-8 -*-
+"""
+态势评估模块 (旧版) - Stance Evaluation Module (Legacy Version)
+================================================================
+
+⚠️ 注意：这是态势评估模块的旧版本！
+请优先使用 module_evaluation.py 中的新版实现。
+
+该文件包含旧版的态势评估算法实现，
+主要区别在于参数配置和部分接口格式。
+新版本（module_evaluation.py）已经过重构和优化。
+
+如果需要修改或扩展评估逻辑，请编辑 module_evaluation.py 而非此文件。
+
+作者: UHMP 团队
+创建时间: 2024年
+状态: 已废弃（保留供参考）
+"""
+
 import copy
 import random
 import numpy as np
@@ -5,7 +24,7 @@ import datetime
 import time
 import math
 
-#态势评估模块
+#态势评估模块（旧版）
 #接口输入：全局状态信息，包括进攻方无人车各种状态，防守方无人车各种状态以及地图状态
 
 class Evaluation_module():

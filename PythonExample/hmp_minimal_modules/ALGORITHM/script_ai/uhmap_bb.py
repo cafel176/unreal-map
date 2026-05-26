@@ -1,3 +1,24 @@
+# -*- coding: utf-8 -*-
+"""
+UHMAP BB算法 - 基线行为策略 (Baseline Behavior Algorithm for UHMP)
+====================================================================
+
+该文件实现了UHMP（无人海地平台）场景的基线算法，
+主要用于BB（Battlefield Battlefield）战斗场景。
+
+主要功能:
+- 实现基础的智能体行为控制
+- 提供标准化的动作编码接口
+- 作为新算法开发的参考基准
+
+使用场景:
+- 算法性能对比基线
+- 系统集成测试
+- 新手入门示例
+
+作者: UHMP 团队
+"""
+
 import copy
 from math import sqrt
 import numpy as np
