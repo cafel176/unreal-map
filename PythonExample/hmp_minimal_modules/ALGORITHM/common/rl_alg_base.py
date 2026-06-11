@@ -108,7 +108,7 @@ class RLAlgorithmBase(AlgorithmBase):
                 - obs/reward/done: 标准环境反馈数据
                 - action/actionLogProb/value: 算法产生的数据
                 - info/Latest-Obs/Terminal-Obs-Echo: 辅助数据
-        '''
+        """
         # Step 1: 弹出不需要存入轨迹的非数组数据
         items_to_pop = ['info', 'Latest-Obs']
         for k in items_to_pop:
