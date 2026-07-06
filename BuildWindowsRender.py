@@ -1,10 +1,14 @@
-import subprocess, sys, shutil, time, os
+import subprocess, sys, shutil, time, os, glob
 
-EnginePath = "F:/UnrealEngine-4.27.2-release/Engine"
+EnginePath = r"D:\UE_427\Engine"
 assert os.path.exists(EnginePath), f"Cannot find Unreal Engine at this path {EnginePath}"
 Windows_Only = False
 Build = 'Test' # Development/Test/shipping
 Platform = 'Win64'  # Win64/Linux
+
+# 强制禁用 Incredibuild/XGE（未激活许可证时 standalone 模式会白白消耗内存导致 OOM）
+os.environ['UseXGE'] = 'False'
+os.environ['XGE_NOT_AVAILABLE'] = '1'
 def print亮绿(*kw,**kargs):
     print("\033[1;32m",*kw,"\033[0m",**kargs)
 
@@ -16,7 +20,8 @@ except:
 
 print亮绿(f'********* Begin Build: {Build} On {Platform} ***********')
 # build server
-path = os.path.abspath('./').replace(r'\\', '/')
+# 以脚本所在目录为项目根目录（而非当前工作目录）
+path = os.path.dirname(os.path.abspath(__file__)).replace(r'\\', '/')
 
 process = subprocess.Popen([
     f"{EnginePath}/Build/BatchFiles/RunUAT.bat",
@@ -41,7 +46,8 @@ process = subprocess.Popen([
     "-target=UHMP",
     "-serverconfig=%s"%Build,
     "-utf8output",
-    "-compile"
+    "-compile",
+    "-NoXGE"
 ])
 return_code = process.wait()
 print亮绿('********* ********************** ***********')

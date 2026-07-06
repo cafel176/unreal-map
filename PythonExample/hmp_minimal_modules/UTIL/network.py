@@ -588,6 +588,8 @@ class TcpClientP2P(StreamingPackageSep):
 '''
 
 class TcpClientP2PWithCompress(StreamingPackageSep):
+    LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'network_logs')
+
     def __init__(self, target_ip_port, self_ip_port=None, obj='bytes') -> None:
         import lz4.block as lz4block
         self.lz4block = lz4block
@@ -598,6 +600,8 @@ class TcpClientP2PWithCompress(StreamingPackageSep):
         self.use_pickle = (obj=='pickle')
         assert not (obj=='str')
         self.connected = False
+        self._log_file = None
+        self._log_entries = []   # 缓存所有日志条目，close时统一写入JSON数组
         atexit.register(self.__del__)
 
     def decompress(self, data):
@@ -615,29 +619,76 @@ class TcpClientP2PWithCompress(StreamingPackageSep):
         compressed = self.lz4block.compress(data, store_size=False)
         return compressed
 
+    def _write_log(self, tag, msg):
+        if self._log_file is None:
+            return
+        import json
+        ts = time.strftime('%H:%M:%S', time.localtime())
+        try:
+            # 自动解析：bytes→json字符串，字符串→json对象
+            if isinstance(msg, bytes):
+                msg_str = msg.decode('utf-8', errors='replace')
+            else:
+                msg_str = str(msg)
+            
+            # 尝试解析为JSON对象（去掉b''前缀后）
+            if isinstance(msg, (bytes, str)):
+                stripped = msg_str.strip()
+                if stripped.startswith("b'") or stripped.startswith('b"'):
+                    stripped = stripped[2:-1]  # 去掉 b'...'
+                try:
+                    msg_parsed = json.loads(stripped)
+                    entry_data = msg_parsed  # 存为真正的JSON对象/数组
+                except (json.JSONDecodeError, ValueError):
+                    entry_data = msg_str  # 解析失败保留原始字符串
+            else:
+                entry_data = msg
+            
+            entry = {"time": ts, "type": tag, "data": entry_data}
+            self._log_entries.append(entry)
+
+            # 追加模式：每次重写整个文件保证合法JSON
+            self._log_file.seek(0)
+            self._log_file.truncate()
+            json.dump(self._log_entries, self._log_file, ensure_ascii=False, default=str)
+            self._log_file.flush()
+        except Exception:
+            pass
+
     def send_dgram_to_target(self, data):
-        if self.use_pickle: data = pickle.dumps(data)
-        data = bytes(data, encoding='utf8')
+        if self.use_pickle: data_pickle = pickle.dumps(data)
+        else: data_pickle = data
+        raw = bytes(data_pickle, encoding='utf8')
         if not self.connected: self.client.connect(self.target_ip_port); self.connected = True
-        data = self.compress(data)
-        self.lower_send(data, self.client)
-        if DEBUG_NETWORK: print('send_targeted_dgram :', self.client, ' data :', data)
+        compressed = self.compress(raw)
+        self.lower_send(compressed, self.client)
+        self._write_log('SEND', data)
+        if DEBUG_NETWORK: print('send_targeted_dgram :', self.client, ' data :', compressed)
         return
 
     def manual_connect(self):
         if not self.connected: self.client.connect(self.target_ip_port); self.connected = True
+        os.makedirs(self.LOG_DIR, exist_ok=True)
+        ts = time.strftime('%Y%m%d_%H%M%S', time.localtime())
+        log_path = os.path.join(self.LOG_DIR, f'{ts}.json')
+        self._log_file = open(log_path, 'w', encoding='utf-8')
+        self._write_log('CONNECT', f'connected to {self.target_ip_port}')
 
     def send_and_wait_reply(self, data):
-        if self.use_pickle: data = pickle.dumps(data)
-        data = bytes(data, encoding='utf8')
+        if self.use_pickle: data_pickle = pickle.dumps(data)
+        else: data_pickle = data
+        raw = bytes(data_pickle, encoding='utf8')
         if not self.connected: self.client.connect(self.target_ip_port); self.connected = True
-        data = self.compress(data)
-        self.lower_send(data, self.client)
-        data, _ = self.lower_recv(self.client)
-        data = self.decompress(data)
-        if self.use_pickle: data = pickle.loads(data)
-        if DEBUG_NETWORK: print('get_reply :', self.client, ' data :', data)
-        return data
+        compressed = self.compress(raw)
+        self.lower_send(compressed, self.client)
+        self._write_log('SEND', data)
+        recv_compressed, _ = self.lower_recv(self.client)
+        recv_raw = self.decompress(recv_compressed)
+        if self.use_pickle: reply = pickle.loads(recv_raw)
+        else: reply = recv_raw
+        self._write_log('RECV', reply)
+        if DEBUG_NETWORK: print('get_reply :', self.client, ' data :', reply)
+        return reply
 
     def __del__(self):
         self.close()
@@ -645,6 +696,19 @@ class TcpClientP2PWithCompress(StreamingPackageSep):
 
     def close(self):
         self.client.close()
+        if self._log_file is not None:
+            try:
+                import json
+                self._write_log('CLOSE', 'connection closed')
+                # 最终输出：seek到开头，美化格式写入
+                self._log_file.seek(0)
+                self._log_file.truncate()
+                json.dump(self._log_entries, self._log_file, ensure_ascii=False, default=str, indent=2)
+                self._log_file.write('\n')  # 末尾换行
+                self._log_file.close()
+            except Exception:
+                pass
+            self._log_file = None
 
 class QueueOnTcpClient():
     def __init__(self, ip):

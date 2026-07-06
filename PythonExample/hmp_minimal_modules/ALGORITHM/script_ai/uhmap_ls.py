@@ -474,7 +474,7 @@ class DummyAlgorithmLinedAttack(DummyAlgorithmBase):
                 z_leader = raw_info[leader_uid]['agentLocationArr'][2]
                 if len(group_member_uids) > 0:
                     # 计算组成员的中心位置，无人机前往该位置
-                    team_center_pos = pos_arr_2d[group_member_uids]
+                    team_center_pos = np.mean(pos_arr_2d[group_member_uids], axis=0)
                     act_each_agent[agent_team_index] = encode_action_as_digits(
                         'PatrolMoving', 'N/A', 
                         x=team_center_pos[0], y=team_center_pos[1], z=z_leader, 

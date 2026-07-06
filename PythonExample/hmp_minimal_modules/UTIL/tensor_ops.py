@@ -694,7 +694,7 @@ def gather_righthand(src, index, check=True):
     numpy version of 'gather_righthand'
 """
 def np_gather_righthand(src, index, check=True):
-    index = index.astype(np.long)
+    index = index.astype(np.int64)
     dim = lambda x: len(x.shape)
     i_dim = dim(index)
     s_dim = dim(src)

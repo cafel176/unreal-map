@@ -66,7 +66,7 @@ class GlobalConfig(object): # ADD_TO_CONF_SYSTEM //请勿移除此注释//
     test_only = False                                   # 仅测试不训练，控制发送给算法侧的标志位
     test_logger = 'test_only_profile.txt'               # 日志路径，实验性功能，将胜率写入文件
 
-    device = 'cuda'                                     # 可选: 'cpu'(无GPU)、'cuda'(自动选择GPU)、'cuda:3'(手动选择GPU)
+    device = 'cpu'                                      # 当前PyTorch环境无CUDA支持，暂用CPU。可选: 'cpu'、'cuda'、'cuda:3'
     gpu_party = 'off'                                   # GPU显存宝贵！将多个训练进程分配到一个'组'，它们将共享GPU显存
     manual_gpu_ctl = False                              # 自动变量，请勿修改！
     gpu_fraction = 1.0                                  # 最大GPU显存使用百分比，例如 0.5 表示使用一半显存

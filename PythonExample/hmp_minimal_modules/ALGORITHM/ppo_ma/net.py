@@ -257,6 +257,8 @@ class Net(nn.Module):
 
         # ---- Step 1: 处理死亡 agent ----
         mask_dead = torch.isnan(obs).any(-1)     # 检测哪些 agent 的 obs 含 NaN
+        if mask_dead.dim() > 2:
+            mask_dead = mask_dead.any(-1)         # 确保mask为2D [n_thread, n_entity]
         obs = torch.nan_to_num_(obs, 0)         # NaN → 0（让网络能正常计算）
 
         # ====== Actor-Critic 共享编码器 ======

@@ -295,7 +295,7 @@ class DynamicNormFix(nn.Module):
                 # 更新原始方差（未修正的）
                 m_a = self.var * (self.n_sample)
                 m_b = this_batch_var * (this_batch_size)
-                M2 = m_a + m_b + torch.square_(delta) * self.n_sample * this_batch_size / (self.n_sample + this.batch_size)
+                M2 = m_a + m_b + torch.square_(delta) * self.n_sample * this_batch_size / (self.n_sample + this_batch_size)
                 new_var = M2 / (self.n_sample + this_batch_size)
 
                 # One-hot 检测与排除

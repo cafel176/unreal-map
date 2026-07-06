@@ -375,7 +375,7 @@ class ShellEnvWrapper(object):
                 self.avail_act = repeat_at(self.avail_act, insert_dim=0, n_times=self.n_thread)
 
         # 初始化动作数组（-1 表示未赋值）
-        act = np.zeros(shape=(self.n_thread, self.n_agent), dtype=np.int) - 1 
+        act = np.zeros(shape=(self.n_thread, self.n_agent), dtype=np.int32) - 1 
         
         # ====== 观测预处理 ======
         # 从全局情报中提取观测并重塑为 (n_thread, n_entity, core_dim)

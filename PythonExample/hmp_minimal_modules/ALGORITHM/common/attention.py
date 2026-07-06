@@ -325,7 +325,11 @@ class SimpleAttention(nn.Module):
 
         # 应用掩码: 被屏蔽位置设为负无穷（softmax 后趋近于 0）
         if mask is not None:
-            compat[mask.bool()] = -math.inf
+            _mask = mask.bool()
+            # 确保mask维度与compat匹配：compat是 [*, n_query, n_key]
+            if _mask.dim() == compat.dim() and _mask.shape[-1] != compat.shape[-1]:
+                _mask = _mask[..., :compat.shape[-1]]  # 截断最后一维对齐
+            compat[_mask] = -math.inf
 
         # Softmax 并处理 NaN: 当节点无有效邻居时，softmax 全部是 -inf 导致 nan
         # 使用 nan_to_num 将 nan 替换为 0

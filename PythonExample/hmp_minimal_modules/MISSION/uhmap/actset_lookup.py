@@ -96,16 +96,25 @@ def encode_action_as_digits(main_cmd, sub_cmd, x=None, y=None, z=None, UID=None,
         'Dir-Y'                     : 14,
         'Dir+X-Y'                   : 15,
     }
+    def _to_scalar(v):
+        """确保值为标量，处理numpy数组/list等情况"""
+        if v is None:
+            return np.inf
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return np.inf
+
     return np.array([
         main_cmd_encoder[main_cmd],
         sub_cmd_encoder[sub_cmd],
-        x if x is not None                  else np.inf,
-        y if y is not None                  else np.inf,
-        z if z is not None                  else np.inf,
-        UID if UID is not None              else np.inf,
-        T if T is not None                  else np.inf,
-        T_index if T_index is not None      else np.inf
-    ])
+        _to_scalar(x),
+        _to_scalar(y),
+        _to_scalar(z),
+        _to_scalar(UID),
+        _to_scalar(T),
+        _to_scalar(T_index)
+    ], dtype=np.float64)
 
 
 def decode_action_as_string(digits):
@@ -148,12 +157,12 @@ def decode_action_as_string(digits):
         assert res in dictionary_items, '指令错误无法解析'
     elif main_cmd == "SpecificMoving":
         if sub_cmd == 'N/A':
-            res = 'ActionSet2::SpecificMoving;X=%f Y=%f Z=%f'%(x,y,z)
+            res = 'ActionSet2::SpecificMoving;X=%f Y=%f Z=%f'%(x if x is not None else 0.0, y if y is not None else 0.0, z if z is not None else 0.0)
         else:
             res = 'ActionSet2::SpecificMoving;%s'%sub_cmd
     elif main_cmd == "PatrolMoving":
         if sub_cmd == 'N/A':
-            res = 'ActionSet2::PatrolMoving;X=%f Y=%f Z=%f'%(x,y,z)
+            res = 'ActionSet2::PatrolMoving;X=%f Y=%f Z=%f'%(x if x is not None else 0.0, y if y is not None else 0.0, z if z is not None else 0.0)
         else:
             res = 'ActionSet2::PatrolMoving;%s'%sub_cmd
     elif main_cmd == "SpecificAttacking":

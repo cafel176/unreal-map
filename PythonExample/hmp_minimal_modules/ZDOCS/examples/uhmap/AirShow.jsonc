@@ -11,7 +11,7 @@
         "interested_team": 0,
         "seed": 3562,
 
-        "device": "cuda:0",
+        "device": "cpu",
         "max_n_episode": 5000000,
         "fold": 1,
         "backup_files": [

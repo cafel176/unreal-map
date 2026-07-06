@@ -9,7 +9,7 @@
         "test_interval": 5120,
         "test_epoch": 256,
         "interested_team": 0,
-        "device": "cuda",
+        "device": "cpu",
         "max_n_episode": 5000000,
         "fold": 1,
         "backup_files": [
