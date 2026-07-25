@@ -1,17 +1,62 @@
+"""
+动作字符串与数字数组的编解码模块（旧版本）
+===============================
+提供字符串动作与定长数字数组之间的基础转换功能。
+
+本模块与 actionset_v3.py 内容相同，采用相同的 ActDigitLen=100 编码方案。
+
+核心功能：
+    1. strActionToDigits — 将动作字符串转为 ASCII 码数组（定长，-1 填充）
+    2. digitsToStrAction — 将 ASCII 码数组还原为动作字符串
+"""
 import numpy as np
+
+# 动作字符串编码后的固定长度（ASCII 字符数）
 ActDigitLen = 100
+
+
 def strActionToDigits(act_string):
+    '''
+    将动作字符串转换为定长 ASCII 码数字数组
+
+    将字符串中的每个字符转换为其 ASCII 码值，不足部分用 -1 填充到固定长度。
+
+    Args:
+        act_string (str): 动作字符串，长度不得超过 ActDigitLen
+
+    Returns:
+        list[int]: 长度为 ActDigitLen 的整数列表
+
+    Raises:
+        AssertionError: 如果动作字符串过长
+    '''
     t = [ord(c) for c in act_string]
     d_len = len(t)
-    assert d_len <= ActDigitLen, ("Action string is tooo long! Don't be wordy. Or you can increase ActDigitLen above.")
-    pad = [-1 for _ in range(ActDigitLen-d_len)]
-    return (t+pad)
+    assert d_len <= ActDigitLen, (
+        "Action string is tooo long! Don't be wordy. Or you can increase ActDigitLen above."
+    )
+    pad = [-1 for _ in range(ActDigitLen - d_len)]
+    return (t + pad)
+
 
 def digitsToStrAction(digits):
-    if all([a==0 for a in digits]): return 'ActionSet3::N/A;N/A'
+    '''
+    将数字数组还原为动作字符串
+
+    将 ASCII 码数字数组转换回字符串，跳过负值（填充符）。
+    全零数组视为"无动作"，返回默认字符串。
+
+    Args:
+        digits (np.ndarray): ASCII 码数字数组
+
+    Returns:
+        str: 解码后的动作字符串
+    '''
+    if all([a == 0 for a in digits]):
+        return 'ActionSet3::N/A;N/A'
     arr = [chr(d) for d in digits.astype(int) if d >= 0]
     return ''.join(arr)
 
-"""
-'ActionSet3::ChangeHeight;100'
-"""
+'''
+动作示例: 'ActionSet3::ChangeHeight;100'
+'''
