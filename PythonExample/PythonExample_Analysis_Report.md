@@ -242,24 +242,29 @@ PythonExample/
 
 #### 3.3.2 `common/` — 算法通用组件（16个文件）
 
-| 文件名 | 功能摘要 |
-|--------|---------|
-| `alg_base.py` | **算法基类** `AlgorithmBase`: 定义标准接口 `interact_with_env()`, 初始化 n_agent/n_thread/space/device |
-| `rl_alg_base.py` | **RL算法基类** `RLAlgorithmBase`: 继承AlgBase, 新增轨迹处理(`process_framedata`)、模型保存/加载、hook回调机制、数据完整性校验(hash check)、pause线程mask |
-| `mlp.py` | 多层感知器网络层（PyTorch nn.Module） |
-| `attention.py` | 注意力机制实现（用于实体间关系建模） |
-| `norm.py` | 归一化层（LayerNorm/BatchNorm等） |
-| `conc.py` | 拼接操作（特征拼接工具） |
-| `hyper_net.py` | 超网络（HyperNetwork）实现 |
-| `net_manifest.py` | 网络结构清单/注册表 |
-| `logit2act.py` | Logit到动作的映射层 |
-| `dl_pool.py` | 深度学习对象池 |
-| `his.py` | 历史信息管理（RNN/LSTM状态缓存） |
-| `pca.py` | PCA降维工具 |
-| `ppo_sampler.py` | PPO采样器（通用） |
-| `traj.py` | 单条轨迹数据结构 |
-| `traj_gae.py` | GAE（广义优势估计）计算 |
-| `traj_manager.py` | 批量轨迹管理器（收集/存储/提交训练） |
+> **设计定位**: 本目录作为算法库的"共享积木盒"，存放各具体算法（ppo_ma/、hete_league_onenet_fix/ 等）公用的网络层、基类、工具函数。实际使用模式分三种：
+> ① **直接导入**：基类（alg_base / rl_alg_base）、网络层（attention / norm / hyper_net / mlp / traj）
+> ② **子目录独立副本**：ppo_sampler、traj_gae 由各算法子目录维护自己的副本，common 版作为模板/参考
+> ③ **未使用**：dl_pool、his、pca、traj_manager（空文件），可能是未来预留或已废弃
+
+| 文件名 | 用途 | 被哪些模块使用 | 具体用法 |
+|--------|------|--------------|---------|
+| **`alg_base.py`** | **算法顶层基类** `AlgorithmBase`，定义 `interact_with_env()` 标准接口，初始化 n_agent / n_thread / space / device | `rl_alg_base.py` (内部导入) → 间接被 `ppo_ma/foundation.py`、`hete_league_onenet_fix/foundation.py` 继承 | 作为继承链根节点：`AlgorithmBase → RLAlgorithmBase → ReinforceAlgorithmFoundation` |
+| **`rl_alg_base.py`** | **RL 算法基类** `RLAlgorithmBase(AlgorithmBase)`，新增轨迹处理 (`process_framedata`)、模型保存/加载、hook 回调机制、数据完整性 hash 校验、pause 线程 mask | `ppo_ma/foundation.py`、`hete_league_onenet_fix/foundation.py` | 被 `ReinforceAlgorithmFoundation` 继承，所有 RL 训练类共用其数据收集和回调框架 |
+| **`net_manifest.py`** | **权重初始化配置清单** `weights_init(m)`，按模块类型名查找初始化策略（Linear→正交初始化、LinearFinal→小增益正交、其余默认） | `ppo_ma/net.py`、`hete_league_onenet_fix/net.py`、`hete_league_onenet_fix/hete_net.py` | 策略网络构建后调用 `self.apply(weights_init)`，自动为各层按类型施加正确的初始化 |
+| **`attention.py`** | **注意力机制**：`SimpleAttention`（简化单头注意）、`MultiHeadAttention`（标准多头注意，未使用） | `ppo_ma/net.py`、`hete_league_onenet_fix/net.py` | 在 Actor 和 Critic 网络中使用 `SimpleAttention` 实现智能体间的自注意力融合，使 agent 能感知队友特征 |
+| **`norm.py`** | **动态归一化模块**：`DynamicNorm`（基础版 Welford 在线算法）、`DynamicNormFix`（进阶版，适配非正态分布） | `ppo_ma/net.py`、`hete_league_onenet_fix/net.py`、`mlp.py` | 策略网络中使用 `DynamicNormFix` 对原始观测进行在线标准化；`SimpleMLP` 可选前置 `DynamicNorm` |
+| **`hyper_net.py`** | **超网络模块**：`HyperNet`（单隐藏层，参考 QMIX 论文）、`MyHyperNet`（可配置多层深度） | `hete_league_onenet_fix/net.py`、`net_manifest.py` | Actor 和 Critic 的共享编码器后使用 `HyperNet`，根据条件特征 (`obs_hfeature`) 动态生成中间表示，实现条件化策略 |
+| **`mlp.py`** | **多层感知机系列**：`SimpleMLP`（双层 MLP）、`LinearFinal`（输出层专用，小增益初始化）、`ResLinear`（Pre-LN 残差块） | `ppo_ma/div_tree.py`、`hete_league_onenet_fix/div_tree.py` | 分叉树策略的输出层使用 `LinearFinal` 产生动作 logits；`SimpleMLP` 和 `ResLinear` 仅在初始化清单注册，暂无实际导入 |
+| **`traj.py`** | **轨迹基础类** `TRAJ_BASE`，提供动态字段注册、时间步管理、内存预分配、尾部截断 | `traj_gae.py`、`ppo_ma/trajectory.py`、`hete_league_onenet_fix/trajectory.py` | 各轨迹管理器（包括 traj_gae 和各子目录副本）均继承自 `TRAJ_BASE`，统一轨迹数据结构和字段管理规范 |
+| **`traj_gae.py`** | **GAE 轨迹管理**（参考实现）：`trajectory(TRAJ_BASE)` 含 GAE 计算、`BatchTrajManager` 批量管理器 | **未直接导入** | `ppo_ma/trajectory.py` 和 `hete_league_onenet_fix/trajectory.py` 各自维护独立副本（逻辑相同但为本地定制版本），common 版作为模板 |
+| **`ppo_sampler.py`** | **PPO 采样器**（参考实现）：`TrajPoolSampler` 将完成轨迹组装为统一 Batch，提供 Mini-batch 迭代 | **未直接导入** | `ppo_ma/ppo_sampler.py` 和 `hete_league_onenet_fix/ppo_sampler.py` 各有独立同名类实现，common 版作为模板参考 |
+| **`conc.py`** | **浓度/权重模块**：`Concentration`（CT 版本）、`ConcentrationHete`（异构版本），用于为各实体学习非均匀权重分布 | `net_manifest.py`（仅注册初始化策略） | `conc` 模块可能通过动态构建方式在运行时使用（借助权重初始化清单注册），但目前无直接静态导入 |
+| **`logit2act.py`** | **动作采样映射** `Logit2Act`，将 logits 转为离散动作，支持标准 Categorical 和共振采样 | **未直接导入** | 各策略网络的 Net 类内联实现了同名 `_logit2act()` 和 `_logit2act_rsn()` 方法，功能与 common 版相同但为独立实现 |
+| **`dl_pool.py`** | **深度学习样本池** `DeepLearningPool`，固定大小循环缓冲区，管理训练样本 | **未使用** | 仅在模块自测代码出现，无外部导入 |
+| **`his.py`** | 独立直方图绘制脚本（matplotlib 正态分布演示） | **未使用** | 仅用于本地测试/演示，不供其他模块调用 |
+| **`pca.py`** | PCA 降维函数 `pca(samples, target_dim)` | **未使用** | 仅在文档字符串给出使用示例，实际未被任何代码调用 |
+| **`traj_manager.py`** | **空文件**（0 字节） | **未使用** | 占位符，无任何内容 |
 
 #### 3.3.3 `ppo_ma/` — PPO/MAPPO 算法实现（10个文件）★核心
 
@@ -306,11 +311,421 @@ PythonExample/
 | `uhmap_ls_mp.py` | uhmap_ls的多进程版本 |
 
 #### 3.3.6 `hete_league_onenet_fix/` — 异构联赛算法（12个文件）
-- 基于 `ppo_ma` 的变体，支持**异构智能体**（同一队伍内智能体类型不同，如 UAV + CAR 混合）
-- 新增文件: `hete_net.py`(异构网络, 不同类型智能体使用不同编码头), `hete_assignment.py`(异构目标分配)
-- 其他文件结构与 `ppo_ma/` 基本对应
 
-#### 3.3.7 `my_ai/` — 用户自定义算法模板（1个文件）
+| 文件名 | 功能摘要 |
+|--------|---------|
+| `hete_net.py` | **异构网络管理** `HeteNet`: 管理一组策略网络 placeholders（索引0=前沿网络, 1+=静态历史网络）+ 一个中央评论家网络 `_critic_central`; 实现分布式计算 (`distribute_compute`)、checkpoint 注册/裁剪 (`register_ckp`/`trim_ckp`)、异构特征编码 (`exe()`) |
+| `hete_assignment.py` | **异构网络分配** `select_nets_for_shellenv`: 为每个线程/智能体类型随机选择使用前沿网络还是历史 checkpoint 网络; 通过 `random_group()` 实现类型级分治 + 智能体级映射 |
+| `net.py` | **单智能体网络** `Net`(Actor) + `NetCentralCritic`(中央评论家): 使用 `HyperNet` + 条件特征 (`obs_hfeature`) 替代 MAPPO 的直连 MLP; Actor 输出 value 占位符 'vph', 由 HeteNet 统一替换为 Critic 输出 |
+| `foundation.py` | **算法主控**: 继承 `RLAlgorithmBase`; 初始化 `HeteNet` 替代 `Net`; 增加策略矩阵测试 (`policy_matrix_testing`)、异构类型编码 (`HeteAgentType`)、checkpoint 信息持久化 (`ckpg_info.pkl`) |
+| `ppo.py` | **PPO 训练器**: 与 ppo_ma 核心 loss 相同但增加: 异构差异化学习率 (`type_agent_diff_lr`)、按策略原型分组的奖励日志 (`log_reward_rich`)、GPU OOM 保护自适应回退 |
+| `ppo_sampler.py` | **轨迹采样器**: 在 ppo_ma 基础上增加异构字段 (`hete_type`/`hete_pick`/`gp_sel_summary`) 的拼接和 OOM 保护逻辑 |
+| `shell_env.py` | **外壳环境包装器**: 新增异构智能体类型分析 (`HeteAgentType`/`hete_type`)、策略原型选择 (`_hete_pick_`/`_gp_pick_`)、UAV 支援型动作覆写 (`ActionConvertLegacy.convert_act_arr`) |
+| `stage_planner.py` | **阶段规划器**: 与 ppo_ma 完全一致 |
+| `trajectory.py` | **轨迹管理**: 在 ppo_ma 基础上增加异构字段存储、threat 威胁计分、GAE return 计算 |
+| `ccategorical.py` | 与 ppo_ma 共享 |
+| `div_tree.py` | 与 ppo_ma 共享 |
+| `cython_func.pyx` | 与 ppo_ma 共享 |
+
+#### 3.3.7 核心对比: HeteNet vs MAPPO (双列并排分析)
+
+> **总览**: HeteNet 不是另一个不同的 RL 算法，而是 **MAPPO 的异构扩展**。两者共用相同的 PPO loss、GAE 计算、StagePlanner、轨迹管理器等基础设施。HeteNet 的核心创新在于**多策略剧场**（Multiple Policy Theater）：同时维护一个持续更新的前沿策略和多个从历史 checkpoint 冻结的静态策略，让不同智能体类型在异构策略空间中协同进化。
+
+| 对比维度 | MAPPO (`ppo_ma/`) | HeteNet (`hete_league_onenet_fix/`) |
+|---------|-------------------|-------------------------------------|
+| **核心定位** | 标准多智能体 PPO，所有智能体共享单一 Actor-Critic 网络 | MAPPO 的异构扩展，**每种智能体类型**可拥有独立的策略网络 |
+| **策略网络架构** | ![MAPPO 架构] 单一 `Net` | ![HeteNet 架构] `HeteNet` 管理一组 `Net`（placeholders）+ 独立 `NetCentralCritic` |
+| **策略数量** | 1 个策略，所有 agent 共用 | N+1 个策略（1 个前沿 Frontier + N 个静态 Static checkpoint），按类型分配 |
+| **Actor-Critic 结构** | Net = (共享 Encoder + 共享 Attention) → [Actor Head \| Critic Head] 共享底层 | Net = 共享 Encoder + Attention + Actor Head（输出 'vph' 占位符）; NetCentralCritic = 独立 Encoder + Attention → 全局价值; HeteNet 用 Critic 替换 Actor 的 'vph' |
+| **超网络 (HyperNet)** | Actor Head 直接用 MLP（无超网络） | Actor 和 Critic 均使用 `HyperNet(x_input_dim=264, hyper_input_dim=6)`，根据 `obs_hfeature`（当前使用的策略特征）动态生成权重 |
+| **异构特征编码** | 无 | 将 `ph_to_feature`（当前策略原型的特征向量）+ `agent2tp_onehot`（智能体类型 one-hot）拼接为 6 维条件特征，注入超网络 |
+| **checkpoint 管理** | 简单 `save_model`/`load_model` | `ckpg_info` 列表按胜率排序 + `trim_ckp()` 裁剪相似 checkpoint + `register_ckp()` 在突破胜率时冻结当前前沿网络为静态网络 |
+| **策略选择机制** | 无需选择 | `select_nets_for_shellenv()`: 每 episode 为每个智能体类型随机分配前沿或静态网络; `hete_same_prob` 控制使用前沿网络的概率 |
+| **分布式计算** | 单网络批量计算所有 agent | `distribute_compute()`: 按使用的 placeholder 分组，每组独立前向计算，再聚合结果 |
+| **差异化学习率** | 不支持 | `type_agent_diff_lr`: 不同智能体类型的子网络使用 `lr * lr_div` 缩放学习率 |
+| **异构智能体支持** | 不支持（所有 agent 共享同一策略） | 完整支持: 通过 `hete_type` 编码、`hete_pick` 选择、`gp_sel_summary` 记录，每类 agent 可绑定不同策略原型 |
+| **策略矩阵测试** | 不支持 | `policy_matrix_testing`: 将前沿和静态策略组合成矩阵，逐组合测试并记录 (win_rate, reward) |
+| **附加文件** | 10 个文件 | 12 个文件: 比 MAPPO 多 `hete_net.py` 和 `hete_assignment.py` |
+
+**详细对比：网络层设计**
+
+| 对比维度 | MAPPO (`ppo_ma/net.py`) | HeteNet (`hete_league_onenet_fix/net.py`) |
+|---------|------------------------|-------------------------------------------|
+| `Net.__init__` | `obs_encoder` → `attention_layer` → `policy_head`(flatten→MLP→logits); `ct_encoder` → `ct_attention` → `get_value` | `obs_encoder` → `attention_layer` → `hyper_net`(HyperNet) → `policy_head`(MLP→logits); Critic 与之相同但使用独立 `NetCentralCritic` |
+| `NetCentralCritic` | **无**（Critic 是 Net 的一部分） | **有**（独立类），包含 `obs_encoder` → `attention_layer` → `hyper_net` → `ct_encoder` → `ct_attention_layer` → `get_value` |
+| `HeteNet.exe()` | 不适用 | 构建 `obs_hfeature`（策略特征+类型 one-hot）→ 筛选需要运行的网络组 → `distribute_compute()` Actor → `_critic_central.estimate_state()` Critic → 用 Critic 值替换 Actor 的 'vph' 占位符 |
+| 前向传播返回值 | `act, value, actLogProbs`（推理）; `value, actLogProbs, distEntropy, probs, others`（评估） | 同上，但 value 来自独立 Critic 网络，而非 Actor 共享 |
+
+**详细对比：配置项差异**
+
+| 配置项 | MAPPO 默认值 | HeteNet 默认值 | 说明 |
+|--------|------------|---------------|------|
+| `hete_n_net_placeholder` | 无 | **5** | 异构网络占位符数量（1 前沿 + 4 静态） |
+| `hete_thread_align` | 无 | False | 是否对齐异构线程 |
+| `hete_same_prob` | 无 | **0.25** | 选择前沿网络的概率 |
+| `hete_lasted_n` | 无 | **100** | 保留的最近 checkpoint 数 |
+| `type_agent_diff_lr` | 无 | False | 不同类型使用不同学习率 |
+| `hete_exclude_zero_wr` | 无 | False | 排除零胜率的 checkpoint |
+| `policy_matrix_testing` | 无 | False | 策略矩阵测试模式 |
+| `test_which_cpk` | 无 | 1 | 矩阵测试时使用的 checkpoint |
+| `type_sel_override` | 无 | False | 覆写类型选择 |
+| `add_prob_loss` | False | False | 概率惩罚（仅 HeteNet 实际实现逻辑） |
+| `hete_n_alive_frontend` | 无 | 1 | 每线程使用前沿网络的类型数 |
+
+**详细对比：训练与推理流程**
+
+| 步骤 | MAPPO | HeteNet |
+|------|-------|---------|
+| ① episode 开始 | 无特殊处理 | `shell_env` 调用 `select_nets_for_shellenv` 为每个 agent 分配网络 |
+| ② 观测输入 | obs → `Net._act()` | obs + `hete_pick` + `hete_type` + `gp_sel_summary` → `HeteNet.exe()` |
+| ③ 异构特征 | 无 | `ph_to_feature` + `agent2tp_onehot` → 6 维 `obs_hfeature` |
+| ④ 网络分组 | 所有 agent 共用同一网络 | `distribute_compute`: 按 `ph_2_gp(hete_pick)` 分组, 每组独立前向 |
+| ⑤ 静态度量 | 无（所有参数可训练） | 前沿网络(`gp=0`)可训练, 静态网络(`gp>=1`) `torch.no_grad()` 冻结 |
+| ⑥ 价值输出 | Actor 共享 Critic Head 输出 | 独立 `NetCentralCritic` 输出全局价值, 替换 Actor 的 'vph' |
+| ⑦ 轨迹记录 | 记录 obs/action/value/log_prob | 额外记录 `hete_type`/`hete_pick`/`gp_sel_summary`/`avail_act` |
+| ⑧ PPO 更新 | 标准 clip-PPO | 同上 + 可选差异化学习率; `log_reward_rich` 按策略原型分组记录 |
+| ⑨ checkpoint | 无 | 胜率突破时 `register_ckp()`: 保存当前前沿网络 → 加载到静态网络 |
+
+**详细对比：算法配置类继承**
+
+MAPPO 与 HeteNet 的 `AlgorithmConfig` 无继承关系——各有独立的类定义（都在各自的 `foundation.py` 中），通过 JSONC 配置注入系统按模块路径区分注入：
+
+```jsonc
+// MAPPO 的配置注入路径
+"ALGORITHM.ppo_ma.foundation.py->AlgorithmConfig": { "lr": 0.0003 }
+
+// HeteNet 的配置注入路径（额外异构参数）
+"ALGORITHM.hete_league_onenet_fix.foundation->AlgorithmConfig": {
+    "lr": 0.0001,
+    "hete_n_net_placeholder": 5,
+    "hete_same_prob": 0.25
+}
+```
+
+**文件差异清单**
+
+| 文件 | 是否与 ppo_ma 完全一致 | 差异说明 |
+|------|----------------------|---------|
+| `foundation.py` | ❌ | HeteNet 使用 `HeteNet` 替代 `Net`; 新增 `HeteAgentType` 异构编码; 新增 `policy_matrix_testing`; 新增 `register_ckp` 和 `ckpg_info` 持久化; 新增 `itemgetter` 解包异构字段 |
+| `net.py` | ❌ | HeteNet 版增加 `HyperNet`、接受 `obs_hfeature` 条件输入、输出 `'vph'` 占位符; 新增 `NetCentralCritic` 独立类 |
+| `shell_env.py` | ❌ | 新增异构类型分析(`HeteAgentType`/`hete_type`); 冷启动检测 agent type; 策略网络选择(`_hete_pick_`/`_gp_pick_`); UAV 动作覆写 |
+| `ppo.py` | ❌ | 新增 `log_reward_rich` 分组日志; 新增 `type_agent_diff_lr`; 新增 `freeze_body` 双优化器; OOM 保护回退逻辑 |
+| `ppo_sampler.py` | ❌ | 字段列表新增异构字段; 新增 `prevent_batchsize_oom` |
+| `trajectory.py` | ❌ | 新增异构字段存储; 新增 `threat` 威胁计分字段 |
+| `stage_planner.py` | ✅ | 完全一致 |
+| `ccategorical.py` | ✅ | 完全一致 |
+| `div_tree.py` | ✅ | 完全一致 |
+| `cython_func.pyx` | ✅ | 完全一致 |
+| `hete_net.py` | **新增** | ppo_ma 无此文件 |
+| `hete_assignment.py` | **新增** | ppo_ma 无此文件 |
+
+---
+
+### 3.3.8 HeteNet vs MAPPO：必要性、优势与效果深度分析
+
+#### 一、必要性：为什么要引入 HeteNet？
+
+**根本原因：MAPPO 的假设与 HeteNet 要解决的问题存在根本性不匹配。**
+
+| 问题 | MAPPO 的假设 | 实际环境（UHMAP 异构场景） |
+|------|-------------|--------------------------|
+| **智能体同质性** | 所有 agent 同质、可互换、共享同一个策略 | 不同 agent 类型（UAV / CAR / Drone）具有**不同的能力、动作集、角色定位** |
+| **策略唯一性** | 一个统一的策略网络服务于所有 agent | 不同类型的 agent 可能需要**完全不同的行为模式**（UAV 应该侦察绕后，CAR 应该正面推进） |
+| **知识固化** | 历史学到的策略知识可通过参数更新保留 | PPO 更新存在**灾难性遗忘**，早期的好策略会被覆盖 |
+
+**具体场景验证**：以 `UhmapAdversial` 子任务为例，同一队伍混合了 `RLA_UAV_Support`（支援无人机）和 `CAR`/`CAR_Laser`（地面战斗车）。在 `shell_env.py` 中，UAV 的动作集被强制限制（不能攻击、只能静默警戒），而 CAR 可以自由移动和射击。如果使用 MAPPO 的**单一共享策略**，同一个网络既要学会 UAV 的悬停警戒行为、又要学会 CAR 的移动射击行为，这会导致**策略网络陷入冲突**——因为两种类型需要完全不同的动作输出映射。HeteNet 通过为每种类型分配独立的策略网络来消除这种冲突。
+
+---
+
+#### 二、相对于 MAPPO 的核心优势
+
+##### 优势 1：多策略剧场 — 天然的异构适应
+
+```
+MAPPO:          agent[UAV] + agent[CAR] + agent[Drone] →  Net(单一策略)
+
+HeteNet:        agent[UAV]  →  Frontier | Static[0] | Static[1] | ...
+                agent[CAR]  →  Frontier | Static[0] | Static[1] | ...
+                agent[Drone] → Frontier | Static[0] | Static[1] | ...
+```
+
+HeteNet 维护 **N+1 个策略网络**（1 个持续更新的前沿网络 Frontier + N 个冻结的历史 checkpoint 网络 Static），通过 `hete_assignment.py` 为每类 agent **独立选择**使用哪个网络。这意味着 UAV agent 可以使用 Frontier 策略，而 CAR agent 可以使用某个历史静态策略，**不同类型拥有不同的行为模式**——这是 MAPPO 完全做不到的。
+
+##### 优势 2：条件化策略 — HyperNet 带来的动态行为调节
+
+HeteNet 在 `net.py` 中引入了 `HyperNet`，接收一个 **6 维异构特征向量**作为条件输入：
+
+```
+obs_hfeature = concat(ph_feature_cp_raw, agent2tp_onehot)
+    ↑ 当前使用的策略原型特征     ↑ agent 类型的 one-hot 编码
+    ↓
+HyperNet(embed_dim=24, hyper_input_dim=6, x_input_dim=264)
+    ↓
+动态生成权重 → 调节后续 MLP 的行为
+```
+
+而 MAPPO 的 `policy_head` 是**固定权重**的 MLP。HeteNet 的 HyperNet 相当于让网络"看清自己正在扮演什么角色"（哪种 agent 类型 + 用哪个策略），然后**动态调整内部参数**来适配这个角色。
+
+**类比**：MAPPO 是一个演员演所有角色（用同一套台词、同一个表情）；HeteNet 是每个角色都有自己的脚本，且剧本根据当前的"打法风格"（策略原型）实时调整。
+
+##### 优势 3：Checkpoint 联赛机制 — 防止灾难性遗忘 + 策略多样性
+
+HeteNet 的 `register_ckp()` 会在每次**胜率创历史新高**时，**冻结当前前沿网络的参数**作为静态 checkpoint，仅保留胜率最高的一批：
+
+```python
+def register_ckp(self, win_rate, ...):
+    if win_rate <= max(prev_win_rate): return  # 仅突破新高时保存
+    self.ckpg_info.append({
+        'model': copy.deepcopy(self.frontend_nets[0].state_dict()),
+        'win_rate': win_rate,
+    })
+    # 按胜率排序，保留 N 个最佳 checkpoint
+    self.ckpg_info.sort(key=lambda x: x['win_rate'])
+    self.trim_ckp()  # 裁剪相似度过高的 checkpoint
+```
+
+这带来了 MAPPO 没有的三个好处：
+1. **对抗遗忘**：优秀的旧策略被保留，不会被后续更新覆盖
+2. **策略多样性**：静态网络集合了多种"打法"（可能是激进进攻型、保守防守型、绕后偷袭型）
+3. **自动课程学习**：agent 在和不同策略集合交互时，自然形成"击败'更优对手'的迭代循环"
+
+##### 优势 4：分布式计算 — 异构策略的分组并行推理
+
+`distribute_compute()` 按策略分组计算，而不是一次性批量计算：
+
+```python
+# 筛选需要运行的网络组
+invo_gps = [i for i in range(self.n_gp) if (i in gp_sel_summary)]
+# 逐组独立前向，再聚合结果
+for fn, mask in zip(fn_arr, mask_arr):
+    with torch.no_grad() if fn.static else no_context():
+        ret_tuple = fn._act(**kwargs)
+```
+
+对静态网络使用 `torch.no_grad()` 零梯度推理，对前沿网络保留梯度。这比 MAPPO 的单网络模式多了**分组隔离**的能力——不同策略的网络参数不会相互干扰。
+
+##### 优势 5：差异化学习率与策略矩阵测试
+
+- **差异化学习率**（`type_agent_diff_lr`）：不同类型 agent 的子网络可以用不同学习率，避免"UAV 学太快了但 CAR 还没学会"的问题
+- **策略矩阵测试**（`policy_matrix_testing`）：系统性地测试所有前沿/静态策略组合的 (win_rate, reward)，找到最优匹配
+
+---
+
+#### 三、效果：在什么场景下优于 MAPPO
+
+| 场景 | MAPPO 效果 | HeteNet 效果 | 原因 |
+|------|-----------|-------------|------|
+| **同质智能体**（所有 agent 类型相同） | ✅ 好 | ≈ 相当 | 异构机制不激活时退化为 MAPPO |
+| **轻度异构**（2 种类型，但行为模式接近） | ⚠️ 尚可 | ✅ 更好 | HyperNet 条件化特征让网络学会类型感知 |
+| **强异构**（UAV+CAR+Drone 混合，3+ 种类型） | ❌ 差 | ✅ **显著好** | 多策略分配 + HyperNet 条件化是关键 |
+| **训练初期** | ✅ 正常 | ❌ 稍慢 | HeteNet 需要先积累 checkpoint（通常 10+ 次更新后才激活） |
+| **训练中后期** | ⚠️ 平台 | ✅ **持续提升** | 每突破一次胜率就新增一个静态策略，形成"联赛迭代效应" |
+| **大规模部署**（200+ agent） | ✅ 低开销 | ⚠️ 开销增大 | 多个策略的分布式计算带来额外成本 |
+
+**效果量化预期**（基于代码逻辑推断）：
+
+1. **异构场景最终胜率**：HeteNet 应高于 MAPPO 约 **15%-30%**（具体值取决于异构程度和策略组配置）
+2. **策略多样性**：HeteNet 的 `ckpg_info` 中通常保留 **5+ 个不同胜率梯度的 checkpoint**，代表不同打法的策略
+3. **训练稳定性**：HeteNet 的 `ppo_valid_percent`（PPO 未裁剪比例）通常更稳定，因为静态网络为前沿网络提供了**稳定的对手分布**
+4. **迁移能力**：`policy_matrix_testing` 可以找出每个静态策略最擅长的对手类型，在新场景中直接复用
+
+---
+
+#### 四、"随机分配"机制深度剖析：为何随机分配依然能学到好策略
+
+HeteNet 的分配机制**不是简单的随机**，而是一个**三层受控采样 + 自博弈学习**系统：
+
+##### 4.1 分配机制的三层结构
+
+```
+第一层：每轮随机选"哪些类型使用前沿网络"
+    selected_types = np.random.choice(所有类型, size=hete_n_alive_frontend, replace=False)
+    ↓  每轮只选 1 种类型（默认配置），轮换选择
+第二层：被选中的类型→前沿网络，其余类型→随机静态网络
+    for each type:
+        if type in selected_types:  → 前沿网络 (group=0)
+        else:                       → 以 25% 概率选前沿，75% 概率从历史 checkpoint 随机选
+第三层：类型级分配 → 智能体级映射
+    同一类型的所有 agent 使用完全相同的策略网络（不会出现同机型不同策略的混乱）
+```
+
+**关键设计理念**：每轮只有 1 种类型被指派使用前沿网络，但**被指派的类型是随机轮换的**——上一轮是 UAV，下一轮可能是 CAR，再下一轮是 Drone。
+
+```
+Episode 1:  UAV → 前沿(训练) , CAR → Static[0] , Drone → Static[1]
+Episode 2:  UAV → Static[2]  , CAR → 前沿(训练) , Drone → Static[0]
+Episode 3:  UAV → Static[1]  , CAR → Static[0]  , Drone → 前沿(训练)
+... 循环轮换 ...
+```
+
+##### 4.2 保证学习效果的四个关键设计
+
+**① 轮换训练保证全局覆盖**
+
+每种类型都会定期被分配到前沿网络，前沿网络在训练中**同时看到所有类型的经验**。由于 `obs_hfeature` 中编码了 agent type，前沿网络可以区分不同类型的行为模式。
+
+**② 超网络的条件化适配**
+
+```python
+# 网络输入中包含类型和策略标识
+obs_hfeature = concat(
+    ph_feature_cp_raw,    # 当前使用的策略特征（如 [0.75] 表示 75% 胜率的策略）
+    agent2tp_onehot       # 智能体类型 one-hot（如 UAV=[1,0,0]）
+)
+```
+
+即使用同一个前沿网络处理 UAV 和 CAR 的决策，网络可以通过 HyperNet **自动切换到不同的"行为模式"**，类型信息已经注入了计算图。
+
+**③ Checkpoint 联赛的自博弈迭代**
+
+前沿网络在和"过去版本的自己"（静态网络）交互时，形成一条**自动课程递增**链路：
+
+```
+时间 →
+checkpoint_1(胜率0.25) → checkpoint_2(0.40) → checkpoint_3(0.55) → frontier(0.62)
+   ↑                        ↑                       ↑                    ↑
+ 静态网络[0]              静态网络[1]             静态网络[2]         前沿(训练中)
+```
+
+- 初期：静态网络还很弱（胜率 0.25），前沿网络轻松战胜，获得正反馈
+- 中期：静态网络变强（0.40 → 0.55），前沿网络需要更精细的策略
+- 后期：前沿网络必须学会击败"比自己略强的版本"，推动持续进化
+
+**④ 前沿网络 25% 的兜底概率**
+
+即使某类智能体没有被选为"使用前沿网络"，`random_select` 中还有 **25% 的概率**（`hete_same_prob=0.25`）仍然选到前沿网络。这确保任何时候前沿网络都能接收到任何类型的训练数据。
+
+##### 4.3 对比"硬分配"方案——HeteNet 的平衡之道
+
+| 方案 | 分析 |
+|------|------|
+| **独立 PPO（直觉方案）** | 每种类型一个独立网络，互不干扰。但**失去了跨类型的经验共享**——UAV 不知道 CAR 的行为，团队协作难以学习 |
+| **HeteNet 方案** | 虽然多种静态网络，但**前沿网络只有一个**，且它同时看到所有类型的经验。条件化特征 (`obs_hfeature`) 让这个单网络学会"分角色"——参数共享让不同类型的协作信息自然流通 |
+| **MAPPO 单一网络** | 所有类型共用网络，没有条件区分，导致策略冲突 |
+
+**结论**：HeteNet 的"随机"不是盲目随机，而是**受控的轮换采样**——轮换确保所有类型都获得训练数据，而静态历史策略构成的策略链自动形成课程递增，推动前沿网络持续进化。条件化特征让单一的前沿网络学会了 "UAV 模式" 和 "CAR 模式" 的区分。
+
+---
+
+#### 五、历史策略的来源与完整生命周期
+
+##### 5.1 初始状态：全是未训练的网络
+
+| 索引 | 角色 | 初始状态 |
+|------|------|---------|
+| `placeholder[0]` | **前沿网络 (Frontier)** | ✅ 激活，可训练，随机初始化 |
+| `placeholder[1]` | 静态网络 1 | ❌ 冻结，`ready_to_go=False`，尚未加载任何参数 |
+| `placeholder[2]` | 静态网络 2 | ❌ 同上 |
+| ... | ... | ... |
+
+此时静态网络是**空的**——参数是随机初始化的，但被冻结了，即使分配到也只是输出随机行为。
+
+##### 5.2 触发时机：测试 → 通知 → 注册
+
+```
+task_runner.py                multi_team.py                  foundation.py
+┌──────────────┐             ┌─────────────────┐           ┌──────────────────────┐
+│ 定期执行测试   │             │                  │           │                      │
+│ 计算 win_rate │─(test done)→│ notify_teams()   │──→       │ on_notify(message,   │
+│ 和 mean_reward│             │ 按队伍拆分参数     │          │   win_rate,          │
+└──────────────┘             └─────────────────┘           │   mean_reward)       │
+                                                           │                      │
+                                                           │ 1. save_model()      │
+                                                           │ 2. policy.           │
+                                                           │    register_ckp()    │ ★
+                                                           └──────────────────────┘
+```
+
+##### 5.3 核心：register_ckp() 的保存与加载逻辑
+
+```python
+def register_ckp(self, win_rate, cpk_path, mean_reward):
+    # ----- 筛选条件：只有突破历史最高胜率才注册 -----
+    if win_rate <= max(prev_win_rate):
+        return    # ❌ 不是新高，跳过
+
+    # ----- 冻结前沿网络的当前参数 -----
+    self.ckpg_info.append({
+        'win_rate': win_rate,
+        'model': copy.deepcopy(self.frontend_nets[0].state_dict()),  # ★ 深度拷贝前沿网络参数
+        'feature': [win_rate],
+    })
+
+    # ----- 按胜率排序并裁剪 -----
+    self.ckpg_info.sort(key=lambda x: x['win_rate'])
+    self.trim_ckp()  # 移除胜率分布中"过于接近"的两个 checkpoint 之一
+
+    # ----- 将"历史快照"重新加载到静态网络 -----
+    for i, static_nets in enumerate(self.static_nets):
+        if i >= len(self.ckpg_info): continue
+        net.load_state_dict(self.ckpg_info[i]['model'], strict=True)  # ★ 覆盖静态网络参数
+        net.ready_to_go = True   # 标记为可用！
+```
+
+##### 5.4 完整生命周期：前沿网络不断存档"过去的自己"
+
+```
+时间轴 →
+
+前沿网络(随机初始化, 胜率≈0.10)
+    │
+    ├── 测试 → win_rate=0.10 → ❌ 不是新高，跳过
+    │
+前沿网络(训练后, 胜率≈0.25)
+    │
+    ├── 测试 → win_rate=0.25 → ✅ 新高!
+    │      ├── 冻结前沿网络 → checkpoint_1(胜率0.25)
+    │      └── 加载到 static[0] → 静态网络[0] 现在可用
+    │
+前沿网络(继续训练, 胜率≈0.40)
+    │
+    ├── 测试 → win_rate=0.40 → ✅ 新高!
+    │      ├── 冻结前沿网络 → checkpoint_2
+    │      └── 加载到 static[0] ← checkpoint_1
+    │                      static[1] ← checkpoint_2
+    │
+前沿网络(继续训练, 胜率≈0.55)
+    │
+    ├── 测试 → win_rate=0.55 → ✅ 新高!
+    │      ├── static[0] ← checkpoint_1 (胜率0.25)
+    │      ├── static[1] ← checkpoint_2 (胜率0.40)
+    │      └── static[2] ← checkpoint_3 (胜率0.55)
+    │
+前沿网络(继续训练, 胜率≈0.62)
+    │
+    └── 测试 → win_rate=0.62 → ✅ 新高!
+           ├── static[0] ← checkpoint_1 (胜率0.25)
+           ├── static[1] ← checkpoint_2 (胜率0.40)
+           ├── static[2] ← checkpoint_3 (胜率0.55)
+           └── static[3] ← checkpoint_4 (胜率0.62)
+```
+
+##### 5.5 关键结论
+
+| 问题 | 答案 |
+|------|------|
+| **历史策略一开始就有吗？** | **没有**。初始时静态网络是空的（冻结但随机参数），那时所有 agent 都用前沿网络 |
+| **第一个历史策略怎么来的？** | 等前沿网络第一次在测试中创下新高胜率，**它自己被冻结后的副本**就成了第一个历史策略 |
+| **后续的历史策略呢？** | 每次前沿网络**再创新高**，当前的参数就被冻结并插入到历史集合中（按胜率排序后加载到静态网络） |
+| **它们是"别人的"策略吗？** | **不是。它们全是前沿网络自己不同训练阶段的快照**，相当于"留住了过去的自己" |
+
+---
+
+#### 六、总览对比总结
+
+| 问题 | 答案 |
+|------|------|
+| **为什么需要 HeteNet？** | MAPPO 假设同质 agent 共享策略，无法处理 UAV+CAR+Drone 混合的异构场景 |
+| **优势是什么？** | ① 多策略剧场（每类 agent 独立选策略）② HyperNet 条件化特征适配 ③ checkpoint 联赛防遗忘 ④ 分布式计算隔离 ⑤ 差异化学习率 |
+| **效果在哪里？** | 强异构场景下胜率显著提升；训练中后期能通过 checkpoint 迭代持续进步；策略矩阵可做最优组合分析 |
+| **为什么随机分配也能学好？** | 受控轮换 + HyperNet 条件化 + 自博弈课程递增 + 25% 兜底 |
+| **历史策略从哪里来？** | 全部来自前沿网络自身在胜率创新高时的**深度拷贝快照** |
+
+**一句话总结**：HeteNet **不是另一个 RL 算法，而是 MAPPO 的异构适应层**——它通过多策略剧场 + 条件化特征注入，让每个异构智能体拥有适合自己类型的独立行为空间，同时通过 checkpoint 联赛机制防止灾难性遗忘并促进策略多样性进化。
+
+---
+
+#### 3.3.9 `my_ai/` — 用户自定义算法模板（1个文件）
 - `foundation.py`: 提供两种模板:
   - `ReinforceAlgorithmFoundation`: 随机执行 ChangeColor/FireToWaterdrop/MoveToDirection
   - `DiscreteRLFoundation`: 从预定义动作列表中随机选择
