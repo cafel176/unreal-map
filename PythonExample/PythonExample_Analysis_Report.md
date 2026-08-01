@@ -959,7 +959,234 @@ for each frame:
 | **GPU共享安全** | gpu_eater守护进程 + 文件锁排队，多训练进程安全共享GPU |
 | **运行时配置修改** | `_config_on_fly()`: 通过cmd_io.txt文件实时修改超参数 |
 
-### 5.2 支持的环境与算法矩阵
+### 5.2 MAPPO vs UE 行为树：强化学习的适用边界分析
+
+> **背景**：UHMAP 场景为 **5 敌 5 友 + 目标点**。每个 agent 的观测为 `(10, 23)` 张量（`自己+4友+5敌`，每行 23 维核心特征，见 3.2.1 `make_obs`），包含位置/速度/血量/朝向等，通过 `obs_encoder` + `attention_layer` 融合后决策。本小节基于此分析强化学习相对 UE 行为树的优势与短板。
+
+#### 5.2.1 本质区别：规则 vs 学习
+
+| 维度 | UE 行为树（Behavior Tree） | MAPPO 强化学习 |
+|------|---------------------------|---------------|
+| **策略来源** | 程序员**手写规则**（if-else 逻辑树） | 从数据中**自动学习**策略网络 |
+| **适应能力** | 死板，只认写死的条件 | 泛化，能处理未见过的局面 |
+| **团队协作** | 需手动编码协作逻辑 | 通过 GAE/价值函数**隐式学会**协作 |
+| **可扩展性** | 加一个行为=改代码+重发布 | 加新状态=靠训练自动覆盖 |
+| **可解释性** | 高（逻辑清晰可审计） | 低（网络权重不可读） |
+| **对手适应性** | 固定打法，被针对后无解 | 对抗训练中不断进化 |
+
+#### 5.2.2 结合 5v5 场景的具体差异
+
+**UE 行为树的做法**（硬编码状态机）：
+```python
+if dist(me, enemy) < 500:      # 敌人很近
+    attack(enemy)
+elif dist(me, target) > 2000:  # 离目标点远
+    move_to(target)
+elif hp < 0.3:                 # 血少了
+    retreat()
+else:
+    patrol()
+```
+规则一旦写死，遇到写规则时没想到的局面（如敌人阵型、诱饵战术）就表现僵硬。
+
+**MAPPO 的做法**（本项目 `ppo_ma/net.py` 策略网络）：
+```
+obs (自己+4友+5敌的 23维特征 = 230维 张量)
+   ↓  obs_encoder (共享编码器)
+   ↓  attention_layer (自注意力: 智能体间信息融合)
+   ↓  actor_head → 动作概率分布
+```
+关键在于 `attention_layer`——让每个 agent 决策时**动态关注哪些队友/敌人重要**。这个"该关注谁"不是程序员写的，而是训练中学出来的，这正是行为树最难手写的地方。
+
+#### 5.2.3 强化学习优势：近战缠斗 ✅
+
+**结论：MAPPO 在"双方大量单位集中交战的近战混战"场景优势更大。**
+
+1. **组合爆炸**：5v5 混战时，每个 agent 面对"谁在攻击我、该帮谁、该打谁"的实时判断。行为树要覆盖这些组合需写海量分支，而 MAPPO 用一个网络**隐式处理了所有组合**。
+
+2. **注意力机制天然适配**：`attention_layer` 让每个 agent 在混战中**动态分配注意力权重**——血少的队友高权重（支援）、威胁最大的敌人高权重（集火）。这是行为树难以用 if-else 表达的**连续、动态的优先级判断**。
+
+3. **局部时序微决策**：交战时每个 step 都是"往哪走、打谁、放技能"的高频决策。PPO 训练后学会**帧级肌肉记忆**（走位、集火、拉扯），行为树做不到这种细腻度。
+
+4. **团队协作涌现**：混战中"集火落单敌人""掩护撤退"这类协作，在 GAE 长程 return 奖励下**自发涌现**，无需显式编程。
+
+#### 5.2.4 强化学习短板：远距离长期规划 ⚠️
+
+**结论：MAPPO 在"双方远离时的长期规划"优势有限（甚至不如行为树）。**
+
+1. **马尔可夫性假设**：本项目观测是**单帧**的（`Latest-Obs`），无 RNN/LSTM 历史。网络只见当前瞬时状态，而长期规划需要跨时间记忆（"20 秒前敌人往左绕"），单帧观测无法表达。
+
+2. **探索效率极低**：远距离时双方远离，动作的**即时奖励几乎为 0**（只有交战才触发 `KILL_REWARD`）。RL 要发现"先绕后→再进攻"的多步策略需海量探索，而行为树**一次写对即可**。
+
+3. **稀疏奖励问题**：远离时唯一信号是"距目标点远近"或"最终胜负"，PPO 的 value 网络很难从稀疏反馈中学到有意义的"中途里程碑"（如占据有利地形），梯度易消失。**行为树直接编码了"往目标点走"，立竿见影。**
+
+4. **Credit Assignment 困难**：一次胜利可能归功于 200 步前的一次抢占高地。GAE 虽缓解但面对超长 horizon 规划仍困难。**行为树由人显式设计子目标，天然规避此问题。**
+
+#### 5.2.5 综合结论与推荐架构
+
+| 场景 | 推荐方案 | 原因 |
+|------|---------|------|
+| **远距离长途奔袭、目标点接近** | **UE 行为树** | 规则明确、即时有效、无需探索 |
+| **近距离 5v5 混战、集火、走位** | **MAPPO 强化学习** | 涌现式微决策、协作、注意力适配 |
+| **混合场景** | **行为树 + RL 分层**（BT 高层决策 + RL 低层动作） | 取两者之长 |
+
+> **一句话总结**：强化学习的优势在于**局部交战（近战混战）**——它用神经网络和注意力机制隐式处理海量组合、学会帧级微决策和团队协作；而**远距离长期规划恰恰是它的短板**——单帧观测缺乏记忆、稀疏奖励导致探索困难，此时手写 UE 行为树因规则明确、无需探索反而更高效。**最合理架构是：行为树负责"大方向"（去哪、何时交战），MAPPO 负责"小动作"（怎么打、帮谁打）。**
+
+### 5.3 MAPPO 与 HeteNet 技术原理与要点深度解析
+
+> **本节基于对 `ALGORITHM/ppo_ma/`（10 文件）与 `ALGORITHM/hete_league_onenet_fix/`（12 文件）的逐文件分析**，提炼两大算法的技术原理、训练流程与关键设计要点。两者的关系：**HeteNet 是 MAPPO 的异构扩展**，共享 PPO 训练引擎、GAE 轨迹管理、StagePlanner、CCategorical 等基础设施，核心差异在网络架构、checkpoint 联赛机制和异构特征注入。
+
+#### 5.3.1 目录结构与职责映射
+
+**`ppo_ma/`（MAPPO）10 个文件：**
+
+| 文件 | 职责 | 对应 HeteNet 文件 |
+|------|------|------------------|
+| `foundation.py` | 算法主控（`ReinforceAlgorithmFoundation`）：组装 ShellEnv/Net/PPO/TrajManager/StagePlanner | `foundation.py` |
+| `net.py` | **共享 Actor-Critic 网络** `Net`：obs_encoder + attention + Actor/Critic head | `net.py` + `hete_net.py` |
+| `ppo.py` | PPO 训练引擎：Dual-Clip loss、多 epoch 更新、OOM 保护 | `ppo.py` |
+| `ppo_sampler.py` | 轨迹池采样：拼接轨迹、计算 advantage、mini-batch | `ppo_sampler.py` |
+| `trajectory.py` | 轨迹管理 + GAE return 计算 | `trajectory.py` |
+| `shell_env.py` | 环境壳层：动作转换、obs 预处理、avail_act | `shell_env.py` |
+| `stage_planner.py` | 策略共振调度（yita 生命周期） | `stage_planner.py` |
+| `ccategorical.py` | 策略共振采样器 | `ccategorical.py` |
+| `div_tree.py` | **分裂树**（渐进式参数共享，MAPPO 特有） | `div_tree.py`（仅注册，未用） |
+| `cython_func.pyx` | Cython 加速函数 | `cython_func.pyx` |
+| — | — | **`hete_net.py`**（HeteNet 特有：多策略网络管理 + 中央评论家） |
+| — | — | **`hete_assignment.py`**（HeteNet 特有：异构策略分配） |
+
+#### 5.3.2 共有的 PPO 训练框架（两算法基础）
+
+**① Dual-Clip PPO 损失（ppo.py: `establish_pytorch_graph`）**
+
+本项目采用标准 PPO 的 **Dual-Clip 变体**，对优势函数正负分情况裁剪：
+
+```
+E = log_π_new(a|s) - log_π_old(a|s)          # 重要性采样权重的对数
+A > 0（好动作）:  E_clip = clamp(E, max=log(1+ε))            # 仅限上界，防过度乐观
+A < 0（坏动作）:  E_clip = clamp(E, min=log(1-ε), max=log(5)) # 双界，防极端惩罚
+policy_loss = -(exp(E_clip) × advantage).mean()
+L_total = policy_loss - α×H(π) + β×L_value   # α=entropy_coef, β=value_loss_coef
+```
+
+关键超参数：`clip_param=0.2`, `ppo_epoch=16`, `entropy_coef=0.05`, `max_grad_norm=0.5`, `lr=1e-4`。
+
+**② GAE 优势估计（trajectory.py: `gae_finalize_return`）**
+
+```
+δ_t = r_t + γ·V(s_{t+1}) - V(s_t)            # TD residual
+A_t = Σ_{l=0}^∞ (γ·τ)^l · δ_{t+l}             # 指数衰减累积
+R_t = A_t + V(s_t)                            # return 目标值
+```
+参数：`γ=0.99`（折扣），`τ=0.95`（GAE 平衡）。
+
+**③ 策略共振（Policy Resonance, stage_planner.py + ccategorical.py）**
+
+策略共振是 HMP 框架提出的**课程式探索技巧**：以概率 yita 强制选择 argmax 动作（"教师信号"），以 (1-yita) 概率从修改后分布采样。
+
+- 训练前期（update<10）`yita=0`，纯标准 PPO 探索
+- 训练后期，`yita` 按曲线从 0 增长到 `yita_max=0.75`
+- 三种曲线：`-cos`/`-sin`（周期震荡）、`slow-inc`（线性递增）
+
+**④ 死亡处理与奖励前推（trajectory.py）**
+
+- 死亡 agent 的 obs 全置 NaN → attention 中屏蔽
+- 死亡帧的 reward 前推到前一帧（带 γ 折扣可选）
+- 计算 threat 特征（死亡威胁剩余步数，clip 到上限 11）
+
+**⑤ 训练循环与 OOM 保护**
+
+- `BatchTrajManager` 收集满 `train_traj_needed=512` 条轨迹才触发一次 PPO update
+- 每次 update 重复使用同一批数据 `ppo_epoch=16` 次
+- `ppo_valid_percent < 0.70` 时提前终止（策略变化过大）
+- `prevent_batchsize_oom`：OOM 时自适应回溯 batch size
+
+**⑥ 运行时配置热修改（foundation.py: `_config_on_fly`）**
+
+通过 `cmd_io.txt` 文件，训练中途 `exec()` 任意 Python 语句（如改 lr、手动 save），实现免重启调参。
+
+#### 5.3.3 MAPPO 网络架构（net.py + div_tree.py）
+
+**共享 Actor-Critic 网络结构：**
+
+```
+obs (n_thread, n_entity, rawob_dim)
+   → [DynamicNormFix 观测归一化]（exclude_one_hot/exclude_nan）
+   → obs_encoder（Linear+ReLU+Linear, h_dim=24）★ Actor/Critic 共享
+   → SimpleAttention（自注意力，dead agent 屏蔽）
+   ├── Actor 分支: flatten → policy_head(MLP) → logits → Categorical/CCategorical
+   └── Critic 分支: flatten → ct_encoder(独立) → ct_attention(独立) → get_value → V(s)
+```
+
+**技术要点：**
+1. **Entity-Oriented 观测**：输入是 `(n_entity, rawob_dim)` 的实体级结构化数据，不是扁平向量
+2. **共享 Encoder**：Actor/Critic 共享底层特征提取器，减少参数量
+3. **独立 Critic Head**：Critic 有自己独立的 encoder + attention，获更全局视角
+4. **Attention Masking**：死亡 agent（NaN obs）不参与注意力计算
+5. **weights_init**：按模块类型施加正交/默认初始化
+
+**DivTree（分裂树）— MAPPO 特有模块：**
+- 实现**渐进式参数共享**：从完全共享（level 0）逐步分裂为多网络组
+- `get_division_tree`：二分递归生成 `(max_level+1)×n_agent` 查找表
+- `change_div_tree_level`：层级切换时**自动参数迁移**（父网络权重复制到新分裂网络，热启动）
+- 效果：先学会通用策略 → 再分化特化策略（课程学习）
+
+#### 5.3.4 HeteNet 网络架构（hete_net.py + net.py）
+
+**多策略剧场（Multiple Policy Theater）：**
+
+```
+HeteNet
+├── _nets_flat_placeholder_: [Net(0)=前沿Frontier, Net(1..N)=静态Static]
+│      ├── Net(gp=0): 前沿网络，实时训练，unlock
+│      └── Net(gp>=1): 静态网络，torch.no_grad() 冻结推理
+└── _critic_central: NetCentralCritic（独立全局价值网络）
+
+HeteNet.exe():
+  ① 构建 obs_hfeature（6 维条件特征）:
+     = concat( ph_feature（策略胜率特征）, agent2tp_onehot（类型 one-hot）)
+  ② distribute_compute(): 按 ph_2_gp(hete_pick) 分组，每组独立前向
+  ③ 前沿网络（训练）/静态网络（零梯度推理）
+  ④ 中央评论家估计全局价值 → 替换 Actor 输出的 'vph' 占位符
+```
+
+**条件化特征注入（HyperNet）：**
+- `net.py` 的 `Net` 使用 `HyperNet(x_input_dim=264, hyper_input_dim=6)`，接收 6 维异构条件特征
+- 让同一网络能根据"当前扮演的角色（agent 类型 + 策略原型）"动态调节行为
+
+**异构策略分配（hete_assignment.py）：**
+- 每轮 `hete_n_alive_frontend=1` 个类型被分配前沿网络（轮换）
+- 其余类型以 `hete_same_prob=0.25` 概率用前沿，否则从历史 checkpoint 随机选
+- 同一类型的所有 agent 使用完全相同的网络
+
+**Checkpoint 联赛（register_ckp / trim_ckp）：**
+- 每次测试胜率**创历史新高**时，深拷贝前沿网络参数为 checkpoint
+- 按胜率排序，`trim_ckp` 裁剪胜率差距最小的两个 checkpoint 之一
+- checkpoint 加载到静态网络，形成"过去的自己"策略集合
+- `ckpg_info.pkl` 持久化，支持跨进程恢复
+
+#### 5.3.5 两算法技术要点对比总结
+
+| 技术要点 | MAPPO (`ppo_ma/`) | HeteNet (`hete_league_onenet_fix/`) |
+|---------|------------------|-------------------------------------|
+| **网络类型** | 单 `Net`（共享 Actor-Critic） | `HeteNet`（N+1 多策略 + 中央评论家） |
+| **策略数量** | 1 个，所有 agent 共用 | 1 前沿 + N 静态，按类型分配 |
+| **超网络 HyperNet** | 无（Actor 用直连 MLP） | Actor/Critic 均使用，接收 6 维条件特征 |
+| **异构特征** | 无 | `ph_feature + agent2tp_onehot` 注入 obs_hfeature |
+| **checkpoint** | 简单 save/load | 胜率新高自动注册 + trim 裁剪 + 联赛自博弈 |
+| **策略选择** | 无需 | `hete_assignment` + `hete_same_prob=0.25` |
+| **分布式计算** | 单网络批量计算 | `distribute_compute` 分组独立前向聚合 |
+| **差异化学习率** | 无 | `type_agent_diff_lr`（不同类型 lr×lr_div） |
+| **矩阵测试** | 无 | `policy_matrix_testing`（策略组合 win_rate/reward 分析） |
+| **分裂树 DivTree** | ✅ 实现 | ⚠️ 仅注册未用 |
+| **GAE/PPO loss** | ✅ 共用 | ✅ 共用（+分组日志 log_reward_rich） |
+
+**核心设计哲学对比：**
+
+- **MAPPO**：单策略共享 → **参数高效**，适合同质智能体；通过 DivTree 实现渐进式特化
+- **HeteNet**：多策略剧场 → **异构适应**，适合 UAV+CAR+Drone 混合；通过 checkpoint 联赛防灾难性遗忘 + 促进策略多样性进化
+
+### 5.4 支持的环境与算法矩阵
 
 | 环境 | 说明 | 可用算法 |
 |------|------|---------|
@@ -967,7 +1194,7 @@ for each frame:
 | **sc2** (StarCraft II) | 即时战略游戏2D仿真 | Conc(Concentration) / PyMARL2系列 |
 | **sr_tasks** | 其他自定义任务 | （可扩展） |
 
-### 5.3 文件统计
+### 5.5 文件统计
 
 | 目录 | 文件数 | 主要语言 |
 |------|--------|---------|
