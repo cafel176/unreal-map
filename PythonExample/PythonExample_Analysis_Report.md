@@ -1186,6 +1186,85 @@ HeteNet.exe():
 - **MAPPO**：单策略共享 → **参数高效**，适合同质智能体；通过 DivTree 实现渐进式特化
 - **HeteNet**：多策略剧场 → **异构适应**，适合 UAV+CAR+Drone 混合；通过 checkpoint 联赛防灾难性遗忘 + 促进策略多样性进化
 
+#### 5.3.6 QMIX 网络（qmix_net.py） vs MAPPO 网络（net.py）深度对比
+
+> **背景**：`ppo_ma/` 目录下除 `net.py`（PPO 的策略网络）外，还存在 `qmix_net.py`（QMIX 价值网络）。两者虽在同一目录，但属于**完全不同的强化学习范式**：`net.py` 是**策略梯度方法（PPO）**，`qmix_net.py` 是**值函数方法（Q-Learning）**。下面从网络结构、训练机制、算法原理三个层面全面对比。
+
+**QMIX 网络结构（qmix_net.py）：**
+```
+QMIX (每 agent 独立 Q 网络，值函数法)
+├── q_networks[i] (i=0..num_agents-1)  每个 agent 一个独立 Q 网络
+│      └── QNetwork: Linear(input→512) → ReLU → Linear(512→256) → ReLU → Linear(256→action_space)
+├── replay_buffer: ReplayBuffer(capacity=10000)  共享经验回放
+└── optimizers[i] / optimizers_dict    每个 Q 网络独立 Adam(lr=0.001)
+```
+
+**MAPPO 网络结构（net.py）：**
+```
+Net (单一共享 Actor-Critic 网络，策略梯度法)
+├── obs_encoder: Linear → ReLU → Linear  共享特征提取器
+├── attention_layer: SimpleAttention      智能体间注意力融合
+├── (Actor) policy_head → logits → Categorical/CCategorical  输出动作分布
+└── (Critic) ct_encoder → ct_attention → get_value → V(s)     价值估计
+```
+
+| 对比维度 | QMIX (`qmix_net.py`) | MAPPO (`net.py`) |
+|---------|----------------------|------------------|
+| **算法范式** | 值函数方法（Q-Learning / DQN 家族） | 策略梯度方法（Actor-Critic / PPO） |
+| **网络数量** | N 个独立 Q 网络（每 agent 一个） | 1 个共享 Actor-Critic 网络 |
+| **参数共享** | ❌ 无，各 agent 网络完全独立 | ✅ Actor/Critic 共享 obs_encoder + attention |
+| **学习目标** | 拟合最优动作价值函数 Q(s,a) | 直接优化策略 π(a\|s)（+价值 V(s) 辅助） |
+| **探索机制** | ε-greedy（epsilon=0.1） | 从策略分布采样 + 策略共振（yita） |
+| **数据来源** | 经验回放缓冲（Replay Buffer） | 在线轨迹（on-policy）+ GAE 优势 |
+| **目标计算** | TD 目标 = r + γ·max_a'Q(s',a') | GAE 优势 + 裁剪重要性采样比 |
+| **训练更新** | 每步 TD 误差（L1 loss）逐 agent 独立更新 | 每批次多 epoch 的裁剪策略梯度更新 |
+| **是否 target network** | ❌ 无（简化的 DDQN，直接用在线 Q 网络） | 不适用（on-policy 无需 target） |
+| **动作输出** | Q 值 → argmax / Categorical 采样 | 策略分布 → Categorical 采样 |
+| **协作建模** | **薄弱**：各 agent Q 网络独立，无交互 | **强**：attention_layer 融合队友信息 |
+| **离策略学习** | ✅ 支持（回放缓冲随机采样） | ❌ on-policy（只能用它自己采样的数据） |
+| **样本效率（小规模）** | ⚠️ 较高（可复用经验） | ⚠️ 较低（每次用后即弃） |
+| **适用动作空间** | 离散（分类 logits） | 离散/连续均可（本项目为离散） |
+
+**网络结构详细差异：**
+
+| 层面 | QMIX `QNetwork` | MAPPO `Net` |
+|------|----------------|-------------|
+| **输入维度** | `state_dim`（展平单 agent 观测） | `(n_entity, rawob_dim)`（实体级结构化） |
+| **特征提取** | 纯 MLP（Linear→ReLU 堆叠） | obs_encoder（共享） + DynamicNormFix 归一化 |
+| **实体间关系** | ❌ 无（只看单 agent 自身状态） | ✅ attention_layer（动态关注队友/敌人） |
+| **输出层** | 直接输出 action_space 个 Q 值 | policy_head 输出 logits（经 Categorical） |
+| **参数规模** | N × (512+256 层 MLP) | 共享网络（更参数高效） |
+
+**两者各自的优劣：**
+
+**QMIX (`qmix_net.py`) 优势：**
+1. **离线学习与样本复用**：经验回放缓冲（capacity=10000）让每条经验可被多次利用，数据效率较高
+2. **实现简单**：每个 agent 是独立的标准 DQN，逻辑清晰、易调试
+3. **确定性策略**：test_mode 下直接 argmax Q 值，行为稳定可控
+4. **独立学习**：各 agent 网络互不干扰，避免共享网络带来的梯度耦合
+
+**QMIX (`qmix_net.py`) 劣势：**
+1. **缺乏协作建模**：各 agent Q 网络**完全独立**，没有观测到队友决策，**无法学习协同作战**（集火、配合）——这是单 agent DQN 直接套用到多 agent 的最大缺陷
+2. **非稳态环境**：多 agent 同时学习时，每个 agent 的策略都在变，Q 学习在非稳态环境下难以收敛
+3. **无 target network**：简化的 DDQN 用在线 Q 网络计算目标，易导致 Q 值过估计和训练不稳定
+4. **集中训练缺失**：真正的 QMIX 应有中央 mixing 网络（超网络）做联合 Q 值分解，这里**并未实现**，退化为"独立 DQN"
+5. **每 agent 独立优化器**：N 个网络 N 个 Adam，参数量大，内存开销高
+
+**MAPPO (`net.py`) 优势：**
+1. **协作能力**：attention_layer 让每个 agent 在决策时**动态关注队友/敌人**，天然支持协同（集火、支援）
+2. **策略梯度稳定性**：PPO 的裁剪目标（clip_param）限制更新幅度，避免 Q 值的过估计问题
+3. **共享参数高效**：Actor/Critic 共享编码器，参数量远小于 N 个独立网络
+4. **连续动作支持**：策略分布可输出连续/离散动作，扩展性强
+5. **可处理非稳态**：on-policy 训练不依赖历史策略假设，更适合动态多 agent 环境
+
+**MAPPO (`net.py`) 劣势：**
+1. **样本效率低**：on-policy 每条经验只用一次（PPO epoch 内复用），小样本下不如 Q 学习
+2. **训练不稳定风险**：策略梯度方差大，对超参数（lr、clip）敏感，调参成本高
+3. **实现复杂度高**：需要 GAE、策略共振、轨迹管理等一整套机制
+
+**结论：**
+> `qmix_net.py` 是一个**简化的、未完整实现 QMIX 的 Q 学习网络**（缺中央 mixing 超网络），本质是"每个 agent 独立 DQN"，**协作能力弱、无 target network、非稳态下不稳定**，更像是一个**实验性/参考实现**。而 `net.py` 是**成熟的 MAPPO 策略网络**，通过共享编码器 + 注意力机制实现了**多 agent 协作**，是项目的主用算法。在 5 敌 5 友的协作对抗场景中，`net.py` 的协作建模能力使其**明显优于 `qmix_net.py`**；但 `qmix_net.py` 在**简单离散任务、需要经验复用的场景**下也有其简单直观的优势。
+
 ### 5.4 支持的环境与算法矩阵
 
 | 环境 | 说明 | 可用算法 |
